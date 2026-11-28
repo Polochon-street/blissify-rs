@@ -11,8 +11,7 @@ use bliss_audio::library::{
     AppConfigTrait, BaseConfig, Library, LibrarySong, ProcessingError, SanityError,
 };
 use bliss_audio::playlist::{
-    closest_to_songs, cosine_distance, euclidean_distance, mahalanobis_distance_builder,
-    song_to_song, DistanceMetricBuilder,
+    closest_to_songs, euclidean_distance, song_to_song, BuiltinMetric, Metric,
 };
 use bliss_audio::{AnalysisOptions, BlissError, BlissResult, FeaturesVersion};
 use clap::{App, Arg, ArgMatches, SubCommand};
@@ -230,7 +229,7 @@ impl MPDLibrary {
     /// in blissify's database.
     fn mpd_to_bliss_song(&self, mpd_song: &MPDSong) -> Result<Option<LibrarySong<()>>> {
         let path = self.mpd_to_bliss_path(mpd_song)?;
-        let song = self.library.song_from_path(&path.to_string_lossy()).ok();
+        let song = self.library.song_from_path(&*path.to_string_lossy()).ok();
         Ok(song)
     }
 
@@ -434,17 +433,18 @@ impl MPDLibrary {
     /// - `dedup`: Whether or not to deduplicate same songs from the resulting playlist.
     /// - `dry_run`: Do not modify the queue, instead print the files that would
     ///   be added to the playlist.
-    fn queue_from_current_playlist<'a, F, I>(
+    fn queue_from_current_playlist<G, F, I>(
         &self,
         number_songs: usize,
-        distance: &'a dyn DistanceMetricBuilder,
+        metric: G,
         sort_by: F,
         dedup: bool,
         dry_run: bool,
     ) -> Result<()>
     where
-        F: Fn(&[LibrarySong<()>], &[LibrarySong<()>], &'a dyn DistanceMetricBuilder) -> I,
-        I: Iterator<Item = LibrarySong<()>> + 'a,
+        F: Fn(&[LibrarySong<()>], &[LibrarySong<()>], G) -> BlissResult<I>,
+        G: Metric + Clone + 'static,
+        I: Iterator<Item = LibrarySong<()>> + 'static,
     {
         let mut mpd_conn = self.mpd_conn.lock().unwrap();
         if mpd_conn.status()?.random {
@@ -466,7 +466,7 @@ impl MPDLibrary {
 
         let playlist = self
             .library
-            .playlist_from_custom(&paths, distance, sort_by, dedup)?
+            .playlist_from_custom(&paths, metric, sort_by, dedup)?
             .take(number_songs);
 
         if dry_run {
@@ -508,19 +508,20 @@ impl MPDLibrary {
     // exclude the current song from the playlist?
     // TODO maybe we don't have to collect? But the magic at the end makes it very convenient
     #[allow(clippy::too_many_arguments)]
-    fn queue_from_song<'a, F, I>(
+    fn queue_from_song<F, I, G>(
         &self,
         song_path: Option<&str>,
         number_songs: usize,
-        distance: &'a dyn DistanceMetricBuilder,
+        distance: G,
         sort_by: F,
         dedup: bool,
         dry_run: bool,
         keep_queue: bool,
     ) -> Result<()>
     where
-        F: Fn(&[LibrarySong<()>], &[LibrarySong<()>], &'a dyn DistanceMetricBuilder) -> I,
-        I: Iterator<Item = LibrarySong<()>> + 'a,
+        F: Fn(&[LibrarySong<()>], &[LibrarySong<()>], G) -> BlissResult<I>,
+        G: Metric + Clone + 'static,
+        I: Iterator<Item = LibrarySong<()>> + 'static,
     {
         let mut mpd_conn = self.mpd_conn.lock().unwrap();
         if mpd_conn.status()?.random {
@@ -1144,7 +1145,7 @@ Defaults to 3, cannot be more than 9."
             library.queue_from_current_album(number_songs, dry_run, keep_queue)?;
         } else {
             // TODO let users customize options?
-            let forest_distance: &dyn DistanceMetricBuilder = &ForestOptions {
+            let forest_distance = &ForestOptions {
                 n_trees: 1000,
                 sample_size: 200,
                 max_tree_depth: None,
@@ -1154,26 +1155,24 @@ Defaults to 3, cannot be more than 9."
             let sort = |x: &[LibrarySong<()>],
                         y: &[LibrarySong<()>],
                         z|
-             -> Box<dyn Iterator<Item = LibrarySong<()>>> {
+             -> BlissResult<Box<dyn Iterator<Item = LibrarySong<()>>>> {
                 match sub_m.is_present("seed") {
-                    false => Box::new(closest_to_songs(x, y, z)),
-                    true => Box::new(song_to_song(x, y, z)),
+                    false => Ok(Box::new(closest_to_songs(x, y, z)?)),
+                    true => Ok(Box::new(song_to_song(x, y, z)?)),
                 }
             };
-            let distance_metric: &dyn DistanceMetricBuilder = if let Some(m) =
-                sub_m.value_of("distance")
-            {
+            let distance_metric = if let Some(m) = sub_m.value_of("distance") {
                 match m {
-                    "euclidean" => &euclidean_distance,
-                    "cosine" => &cosine_distance,
-                    "mahalanobis" => {
-                        &mahalanobis_distance_builder(library.library.config.base_config.m.to_owned())
-                    }
-                    "extended_isolation_forest" => forest_distance,
-                    _ => bail!("Please choose a distance name, between 'euclidean', 'cosine', 'mahalanobis' and 'extended_isolation_forest'."),
+                    "default" => BuiltinMetric::Tuned,
+                    "tuned" => BuiltinMetric::Tuned,
+                    "euclidean" => BuiltinMetric::Euclidean,
+                    "cosine" => BuiltinMetric::Cosine,
+                    "mahalanobis" => BuiltinMetric::Weighted(library.library.config.base_config.m.to_owned()),
+                    "extended_isolation_forest" => BuiltinMetric::Forest(forest_distance.clone()),
+                    _ => bail!("Please choose a distance name, between 'tuned', 'euclidean', 'cosine', 'mahalanobis' and 'extended_isolation_forest'."),
                 }
             } else {
-                &euclidean_distance
+                BuiltinMetric::Euclidean
             };
 
             if sub_m.is_present("entire") {
@@ -1183,7 +1182,7 @@ Defaults to 3, cannot be more than 9."
                     if sub_m.value_of("distance").is_some() {
                         distance_metric
                     } else {
-                        forest_distance
+                        BuiltinMetric::Forest(forest_distance.clone())
                     },
                     sort,
                     !no_dedup,
@@ -1411,7 +1410,6 @@ mod test {
                 album: Some(String::from("Al Bum")),
                 genre: Some(String::from("Techno")),
                 analysis,
-                features_version: bliss_audio::FeaturesVersion::Version1,
                 duration: Duration::from_secs(50),
                 ..Default::default()
             },
@@ -1861,19 +1859,19 @@ mod test {
                 let x = x.unwrap();
                 (x.0, x.1, x.2)
             })
-            .collect::<Vec<(usize, String, bool)>>();
+            .collect::<Vec<(u32, String, bool)>>();
 
         assert_eq!(
             expected_songs,
             vec![
                 (0, String::from("data/foo"), false),
                 (
-                    bliss_audio::NUMBER_FEATURES,
+                    bliss_audio::NUMBER_FEATURES as u32,
                     String::from("data/s16_mono_22_5kHz.flac"),
                     true
                 ),
                 (
-                    bliss_audio::NUMBER_FEATURES,
+                    bliss_audio::NUMBER_FEATURES as u32,
                     String::from("data/s16_stereo_22_5kHz.flac"),
                     true
                 ),

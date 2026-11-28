@@ -12,7 +12,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bliss-audio/library", "bliss-audio/aubio-static", "ffmpeg"]
+default = ["bliss-audio/library", "ffmpeg"]
 # Build for raspberry pis
 rpi = ["bliss-audio/rpi"]
 ffmpeg = ["bliss-audio/ffmpeg"]
@@ -24,11 +24,10 @@ integration-tests = ["bliss-audio/integration-tests"]
 # Saves you an external dependency and the hassle of packaging, but is
 # slightly slower and less accurate. Then build with
 # `--no-default-features --features=symphonia`.
-symphonia = ["bliss-audio/symphonia-all", "bliss-audio/library", "bliss-audio/aubio-static"]
+symphonia = ["bliss-audio/symphonia-all", "bliss-audio/library"]
 
 [dependencies]
-bliss-audio = "0.11.2"
-#bliss-audio = {version = "0.11.0", default-features = false}
+bliss-audio = "0.14.0"
 mpd = "0.1.0"
 dirs = "3.0.1"
 tempdir = "0.3.7"
@@ -46,4 +45,4 @@ extended-isolation-forest = { version = "0.2.3", default-features = false }
 [dev-dependencies]
 assert_cmd = "2.0.14"
 predicates = "3.1.0"
-assert_fs = "1.1.1"
+assert_fs = "1.1.4"
