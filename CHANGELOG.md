@@ -1,5 +1,9 @@
 # Changelog
 
+## blissify 0.6.2
+* Bump bliss-rs version to align with the API changes, and add the "tuned"
+  distance metric.
+
 ## blissify 0.6.0
 * Bump bliss-rs version in order to use the new chroma features.
 
